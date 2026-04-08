@@ -25,6 +25,13 @@ type QueryResult struct {
 	Found    bool
 }
 
+// QueryDetail holds per-query results including all found routes.
+type QueryDetail struct {
+	Query    Query
+	Routes   []*route.Route
+	Duration time.Duration
+}
+
 // Stats holds aggregated benchmark statistics.
 type Stats struct {
 	AlgorithmName string
@@ -59,12 +66,15 @@ func GenerateQueries(g *graph.Graph, numQueries int, amount float64, rng *rand.R
 	return queries
 }
 
-// Run executes all queries against a router and returns aggregated stats.
-func Run(router algorithm.Router, g *graph.Graph, queries []Query) *Stats {
+// Run executes all queries against a router and returns aggregated stats
+// along with per-query details (including all found routes for multi-routers).
+func Run(router algorithm.Router, g *graph.Graph, queries []Query) (*Stats, []QueryDetail) {
 	// Let the router pre-compute graph caches before we start timing.
 	if p, ok := router.(algorithm.Preparer); ok {
 		p.Prepare(g)
 	}
+
+	multiRouter, isMulti := router.(algorithm.MultiRouter)
 
 	// Force GC and capture baseline memory stats.
 	runtime.GC()
@@ -72,16 +82,37 @@ func Run(router algorithm.Router, g *graph.Graph, queries []Query) *Stats {
 	runtime.ReadMemStats(&memBefore)
 
 	results := make([]QueryResult, len(queries))
+	details := make([]QueryDetail, len(queries))
 
 	for i, q := range queries {
 		start := time.Now()
-		r, err := router.FindBestRoute(g, q.TokenIn, q.TokenOut, q.AmountIn)
+
+		var routes []*route.Route
+		if isMulti {
+			routes = multiRouter.FindTopRoutes(g, q.TokenIn, q.TokenOut, q.AmountIn)
+		} else {
+			r, err := router.FindBestRoute(g, q.TokenIn, q.TokenOut, q.AmountIn)
+			if err == nil && r != nil {
+				routes = []*route.Route{r}
+			}
+		}
+
 		elapsed := time.Since(start)
 
-		results[i] = QueryResult{
-			Route:    r,
+		details[i] = QueryDetail{
+			Query:    q,
+			Routes:   routes,
 			Duration: elapsed,
-			Found:    err == nil && r != nil,
+		}
+
+		var best *route.Route
+		if len(routes) > 0 {
+			best = routes[0]
+		}
+		results[i] = QueryResult{
+			Route:    best,
+			Duration: elapsed,
+			Found:    best != nil,
 		}
 	}
 
@@ -92,7 +123,7 @@ func Run(router algorithm.Router, g *graph.Graph, queries []Query) *Stats {
 	stats.PeakMemoryMB = float64(memAfter.Sys) / (1024 * 1024)
 	stats.TotalAllocMB = float64(memAfter.TotalAlloc-memBefore.TotalAlloc) / (1024 * 1024)
 	stats.NumGC = memAfter.NumGC - memBefore.NumGC
-	return stats
+	return stats, details
 }
 
 func computeStats(name string, results []QueryResult) *Stats {

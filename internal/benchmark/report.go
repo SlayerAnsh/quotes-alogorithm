@@ -10,6 +10,7 @@ import (
 
 	"github.com/slayeransh/quotes-alogorithm/pkg/graph"
 	"github.com/slayeransh/quotes-alogorithm/pkg/pool"
+	"github.com/slayeransh/quotes-alogorithm/pkg/route"
 )
 
 // RunConfig holds all parameters used for a benchmark run.
@@ -197,6 +198,53 @@ func WriteResultMD(w io.Writer, stats []*Stats, cfg RunConfig, duration time.Dur
 			s.NumGC,
 		)
 	}
+}
+
+// WriteResponseMD writes per-query route details as a markdown file.
+func WriteResponseMD(w io.Writer, details []QueryDetail, algoName string) {
+	fmt.Fprintln(w, "# Query Responses")
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "- **Algorithm**: %s\n", algoName)
+	fmt.Fprintf(w, "- **Total Queries**: %d\n", len(details))
+	fmt.Fprintln(w)
+
+	for i, d := range details {
+		fmt.Fprintf(w, "## Query %d: %s -> %s (%.2f)\n", i+1, d.Query.TokenIn, d.Query.TokenOut, d.Query.AmountIn)
+		fmt.Fprintln(w)
+
+		if len(d.Routes) == 0 {
+			fmt.Fprintln(w, "*No route found*")
+			fmt.Fprintln(w)
+			fmt.Fprintln(w, "---")
+			fmt.Fprintln(w)
+			continue
+		}
+
+		fmt.Fprintf(w, "**Found %d route(s)** in %s\n", len(d.Routes), formatDuration(d.Duration))
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "| Rank | Output | Hops | Path |")
+		fmt.Fprintln(w, "|------|--------|------|------|")
+
+		for j, r := range d.Routes {
+			path := formatRoutePath(r)
+			fmt.Fprintf(w, "| %d | %.2f | %d | %s |\n", j+1, r.AmountOut, r.Hops(), path)
+		}
+
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "---")
+		fmt.Fprintln(w)
+	}
+}
+
+func formatRoutePath(r *route.Route) string {
+	if len(r.Steps) == 0 {
+		return ""
+	}
+	tokens := []string{r.Steps[0].TokenIn}
+	for _, s := range r.Steps {
+		tokens = append(tokens, s.TokenOut)
+	}
+	return strings.Join(tokens, " -> ")
 }
 
 // WriteDebugMD writes debug log content as a markdown file.

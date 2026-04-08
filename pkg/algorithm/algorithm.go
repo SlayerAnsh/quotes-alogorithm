@@ -25,6 +25,13 @@ type Preparer interface {
 	Prepare(g *graph.Graph)
 }
 
+// MultiRouter is an optional interface for algorithms that can return
+// multiple routes per query (e.g. DFS top-N). The runner uses this to
+// capture all routes for the response report.
+type MultiRouter interface {
+	FindTopRoutes(g *graph.Graph, tokenIn, tokenOut string, amountIn float64) []*route.Route
+}
+
 var registry = map[string]func() Router{}
 
 // Register adds an algorithm factory to the registry.
