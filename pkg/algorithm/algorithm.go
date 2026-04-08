@@ -16,6 +16,15 @@ type Router interface {
 	FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, amountIn float64) (*route.Route, error)
 }
 
+// Preparer is an optional interface a Router can implement to pre-compute
+// graph structures before the benchmark query loop. The runner calls
+// Prepare once before executing queries, allowing the algorithm to build
+// caches (neighbor expansion tables, token indices, etc.) that are reused
+// across all queries.
+type Preparer interface {
+	Prepare(g *graph.Graph)
+}
+
 var registry = map[string]func() Router{}
 
 // Register adds an algorithm factory to the registry.

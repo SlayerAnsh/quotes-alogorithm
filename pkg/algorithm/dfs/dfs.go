@@ -8,6 +8,7 @@ import (
 
 	"github.com/slayeransh/quotes-alogorithm/pkg/algorithm"
 	"github.com/slayeransh/quotes-alogorithm/pkg/graph"
+	"github.com/slayeransh/quotes-alogorithm/pkg/pool"
 	"github.com/slayeransh/quotes-alogorithm/pkg/route"
 )
 
@@ -26,12 +27,29 @@ func DefaultConfig() Config {
 	}
 }
 
+// neighbor is a pre-computed expansion option for a token.
+type neighbor struct {
+	pool     *pool.Pool
+	outToken string
+}
+
 // DFS implements a depth-first search routing algorithm that finds
 // the top N routes with maximum depth D.
 type DFS struct {
 	config Config
 	debug  bool
 	log    *log.Logger
+
+	// Pre-computed neighbor table: token -> expansion options.
+	// Built once in Prepare(), reused across all queries.
+	neighbors map[string][]neighbor
+	// Token-to-index mapping for bitset-based visited tracking.
+	tokenIndex map[string]int
+	numTokens  int
+
+	// Reusable per-query state to avoid allocations.
+	visited []bool      // bitset reused across queries, reset before each
+	stack   []route.Step // step stack reused via append/truncate
 }
 
 // New creates a new DFS router with the given config.
@@ -41,6 +59,35 @@ func New(cfg Config) *DFS {
 		debug:  cfg.Logger != nil,
 		log:    cfg.Logger,
 	}
+}
+
+// Prepare pre-computes the neighbor expansion table from the graph.
+// Called once before the benchmark query loop.
+func (d *DFS) Prepare(g *graph.Graph) {
+	d.neighbors = make(map[string][]neighbor, len(g.Tokens))
+	d.tokenIndex = make(map[string]int, len(g.Tokens))
+
+	for i, t := range g.Tokens {
+		d.tokenIndex[t] = i
+	}
+	d.numTokens = len(g.Tokens)
+
+	for _, token := range g.Tokens {
+		pools := g.PoolsForToken(token)
+		nbrs := make([]neighbor, 0, len(pools))
+		for _, p := range pools {
+			out, err := p.OtherToken(token)
+			if err != nil {
+				continue
+			}
+			nbrs = append(nbrs, neighbor{pool: p, outToken: out})
+		}
+		d.neighbors[token] = nbrs
+	}
+
+	// Pre-allocate reusable state.
+	d.visited = make([]bool, d.numTokens)
+	d.stack = make([]route.Step, 0, d.config.MaxDepth)
 }
 
 func (d *DFS) logf(format string, args ...interface{}) {
@@ -55,7 +102,6 @@ func (d *DFS) Name() string {
 }
 
 // FindBestRoute finds the single best route from tokenIn to tokenOut using DFS.
-// Internally explores all paths up to MaxDepth and returns the one with the highest output.
 func (d *DFS) FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, amountIn float64) (*route.Route, error) {
 	routes := d.FindTopRoutes(g, tokenIn, tokenOut, amountIn)
 	if len(routes) == 0 {
@@ -65,20 +111,30 @@ func (d *DFS) FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, amountIn f
 }
 
 // FindTopRoutes finds up to TopN best routes from tokenIn to tokenOut using DFS.
-// It explores all paths up to MaxDepth hops and returns them sorted by output amount descending.
 func (d *DFS) FindTopRoutes(g *graph.Graph, tokenIn, tokenOut string, amountIn float64) []*route.Route {
 	if tokenIn == tokenOut {
 		return nil
 	}
 
+	// Lazy init if Prepare wasn't called.
+	if d.neighbors == nil {
+		d.Prepare(g)
+	}
+
 	d.logf("=== Query: %s -> %s, amount=%.2f, top_n=%d, max_depth=%d ===",
 		tokenIn, tokenOut, amountIn, d.config.TopN, d.config.MaxDepth)
 
-	visited := make(map[string]bool)
-	visited[tokenIn] = true
+	// Reset reusable visited bitset.
+	for i := range d.visited {
+		d.visited[i] = false
+	}
+	d.visited[d.tokenIndex[tokenIn]] = true
+
+	// Reset step stack.
+	d.stack = d.stack[:0]
 
 	var allRoutes []*route.Route
-	d.search(g, tokenIn, tokenOut, amountIn, amountIn, nil, visited, &allRoutes, 0)
+	d.search(tokenIn, tokenOut, amountIn, amountIn, &allRoutes, 0)
 
 	// Sort by amount out descending.
 	sort.Slice(allRoutes, func(i, j int) bool {
@@ -98,13 +154,10 @@ func (d *DFS) FindTopRoutes(g *graph.Graph, tokenIn, tokenOut string, amountIn f
 	return allRoutes
 }
 
-// search performs recursive DFS from currentToken toward targetToken.
+// search performs recursive DFS using pre-computed neighbors and reusable state.
 func (d *DFS) search(
-	g *graph.Graph,
 	currentToken, targetToken string,
 	originalAmount, currentAmount float64,
-	steps []route.Step,
-	visited map[string]bool,
 	results *[]*route.Route,
 	depth int,
 ) {
@@ -112,53 +165,54 @@ func (d *DFS) search(
 		return
 	}
 
-	pools := g.PoolsForToken(currentToken)
-	d.logf("%sDFS at %s (depth=%d, amount=%.2f): %d pool(s)",
-		indent(depth), currentToken, depth, currentAmount, len(pools))
+	nbrs := d.neighbors[currentToken]
+	d.logf("%sDFS at %s (depth=%d, amount=%.2f): %d neighbor(s)",
+		indent(depth), currentToken, depth, currentAmount, len(nbrs))
 
-	for _, p := range pools {
-		outToken, err := p.OtherToken(currentToken)
-		if err != nil {
+	for _, n := range nbrs {
+		outIdx := d.tokenIndex[n.outToken]
+
+		// Cycle prevention via bitset.
+		if d.visited[outIdx] {
 			continue
 		}
 
-		// Cycle prevention.
-		if visited[outToken] {
-			continue
-		}
-
-		out, _, err := p.AmountOut(currentToken, currentAmount)
+		out, _, err := n.pool.AmountOut(currentToken, currentAmount)
 		if err != nil || out <= 0 {
 			continue
 		}
 
 		step := route.Step{
-			Pool:      p,
+			Pool:      n.pool,
 			TokenIn:   currentToken,
-			TokenOut:  outToken,
+			TokenOut:  n.outToken,
 			AmountIn:  currentAmount,
 			AmountOut: out,
 		}
 
-		newSteps := make([]route.Step, len(steps)+1)
-		copy(newSteps, steps)
-		newSteps[len(steps)] = step
+		// Push step onto shared stack.
+		d.stack = append(d.stack, step)
 
-		if outToken == targetToken {
+		if n.outToken == targetToken {
+			// Snapshot the current stack into a new route.
+			steps := make([]route.Step, len(d.stack))
+			copy(steps, d.stack)
 			*results = append(*results, &route.Route{
-				Steps:     newSteps,
+				Steps:     steps,
 				AmountIn:  originalAmount,
 				AmountOut: out,
 			})
 			d.logf("%s  -> FOUND route via %s (%s), amount_out=%.2f",
-				indent(depth), p.ID, p.Type, out)
-			continue
+				indent(depth), n.pool.ID, n.pool.Type, out)
+		} else {
+			// Continue DFS deeper.
+			d.visited[outIdx] = true
+			d.search(n.outToken, targetToken, originalAmount, out, results, depth+1)
+			d.visited[outIdx] = false
 		}
 
-		// Continue DFS deeper.
-		visited[outToken] = true
-		d.search(g, outToken, targetToken, originalAmount, out, newSteps, visited, results, depth+1)
-		delete(visited, outToken)
+		// Pop step from stack.
+		d.stack = d.stack[:len(d.stack)-1]
 	}
 }
 

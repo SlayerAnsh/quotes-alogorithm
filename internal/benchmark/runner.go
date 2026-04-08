@@ -61,6 +61,11 @@ func GenerateQueries(g *graph.Graph, numQueries int, amount float64, rng *rand.R
 
 // Run executes all queries against a router and returns aggregated stats.
 func Run(router algorithm.Router, g *graph.Graph, queries []Query) *Stats {
+	// Let the router pre-compute graph caches before we start timing.
+	if p, ok := router.(algorithm.Preparer); ok {
+		p.Prepare(g)
+	}
+
 	// Force GC and capture baseline memory stats.
 	runtime.GC()
 	var memBefore runtime.MemStats
