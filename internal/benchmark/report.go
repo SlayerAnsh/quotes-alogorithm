@@ -19,6 +19,7 @@ type RunConfig struct {
 	Tokens    int     `json:"tokens"`
 	BeamWidth int     `json:"beam_width"`
 	MaxHops   int     `json:"max_hops"`
+	TopN      int     `json:"top_n"`
 	Queries   int     `json:"queries"`
 	Amount    float64 `json:"amount"`
 	Seed      int64   `json:"seed"`
@@ -203,8 +204,13 @@ func WriteDebugMD(w io.Writer, debugLog string, cfg RunConfig) {
 	fmt.Fprintln(w, "# Debug Log")
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "- **Algorithm**: %s\n", cfg.Algorithm)
-	fmt.Fprintf(w, "- **Beam Width**: %d\n", cfg.BeamWidth)
 	fmt.Fprintf(w, "- **Max Hops**: %d\n", cfg.MaxHops)
+	switch cfg.Algorithm {
+	case "beam":
+		fmt.Fprintf(w, "- **Beam Width**: %d\n", cfg.BeamWidth)
+	case "dfs":
+		fmt.Fprintf(w, "- **Top N**: %d\n", cfg.TopN)
+	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "```")
 	fmt.Fprint(w, debugLog)

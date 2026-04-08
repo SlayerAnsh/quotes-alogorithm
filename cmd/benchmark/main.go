@@ -15,6 +15,7 @@ import (
 	"github.com/slayeransh/quotes-alogorithm/internal/benchmark"
 	"github.com/slayeransh/quotes-alogorithm/pkg/algorithm"
 	beamsearch "github.com/slayeransh/quotes-alogorithm/pkg/algorithm/beam"
+	dfssearch "github.com/slayeransh/quotes-alogorithm/pkg/algorithm/dfs"
 	"github.com/slayeransh/quotes-alogorithm/pkg/dataset"
 	"github.com/slayeransh/quotes-alogorithm/pkg/graph"
 )
@@ -26,6 +27,7 @@ func main() {
 		numTokens = flag.Int("tokens", 200, "Number of unique tokens")
 		beamWidth = flag.Int("beam-width", 5, "Beam width (for beam search)")
 		maxHops   = flag.Int("max-hops", 4, "Maximum number of hops")
+		topN      = flag.Int("top-n", 5, "Number of top routes to find (for DFS)")
 		queries   = flag.Int("queries", 100, "Number of random routing queries")
 		amount    = flag.Float64("amount", 1000.0, "Input amount per query")
 		seed      = flag.Int64("seed", 42, "Random seed for reproducibility")
@@ -60,6 +62,7 @@ func main() {
 		Tokens:    *numTokens,
 		BeamWidth: *beamWidth,
 		MaxHops:   *maxHops,
+		TopN:      *topN,
 		Queries:   *queries,
 		Amount:    *amount,
 		Seed:      *seed,
@@ -98,7 +101,7 @@ func main() {
 	fmt.Fprintf(os.Stderr, "Running %d queries for %s...\n\n", len(queryList), *algo)
 
 	// Get router.
-	router, err := getRouter(*algo, *beamWidth, *maxHops, debugLogger)
+	router, err := getRouter(*algo, *beamWidth, *maxHops, *topN, debugLogger)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -149,15 +152,23 @@ func writeFile(dir, name string, fn func(w *os.File)) {
 	fn(f)
 }
 
-func getRouter(name string, beamWidth, maxHops int, logger *log.Logger) (algorithm.Router, error) {
-	if name == "beam" {
+func getRouter(name string, beamWidth, maxHops, topN int, logger *log.Logger) (algorithm.Router, error) {
+	switch name {
+	case "beam":
 		return beamsearch.New(beamsearch.Config{
 			BeamWidth: beamWidth,
 			MaxHops:   maxHops,
 			Logger:    logger,
 		}), nil
+	case "dfs":
+		return dfssearch.New(dfssearch.Config{
+			MaxDepth: maxHops,
+			TopN:     topN,
+			Logger:   logger,
+		}), nil
+	default:
+		return algorithm.Get(name)
 	}
-	return algorithm.Get(name)
 }
 
 func algorithmList() string {
