@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"log"
 	"math/rand"
 	"os"
 	"runtime"
@@ -29,6 +30,7 @@ func main() {
 		output    = flag.String("output", "table", "Output format: table or json")
 		maxCPUs   = flag.Int("max-cpus", 0, "Max CPU threads (GOMAXPROCS). 0 = use all available")
 		maxMemory = flag.Int64("max-memory", 0, "Max memory in MB (soft limit via GC). 0 = unlimited")
+		debugMode = flag.Bool("debug", false, "Enable detailed per-query debug logging to stderr")
 	)
 	flag.Parse()
 
@@ -41,6 +43,11 @@ func main() {
 		limit := *maxMemory * 1024 * 1024
 		debug.SetMemoryLimit(limit)
 		fmt.Fprintf(os.Stderr, "Memory limit: %d MB\n", *maxMemory)
+	}
+
+	// Set up debug logger.
+	if *debugMode {
+		debugLogger = log.New(os.Stderr, "[DEBUG] ", 0)
 	}
 
 	// Generate dataset.
@@ -86,11 +93,14 @@ func main() {
 	}
 }
 
+var debugLogger *log.Logger
+
 func getRouter(name string, beamWidth, maxHops int) (algorithm.Router, error) {
 	if name == "beam" {
 		return beamsearch.New(beamsearch.Config{
 			BeamWidth: beamWidth,
 			MaxHops:   maxHops,
+			Logger:    debugLogger,
 		}), nil
 	}
 	return algorithm.Get(name)
