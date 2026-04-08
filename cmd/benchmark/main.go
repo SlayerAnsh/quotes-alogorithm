@@ -1,0 +1,176 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"log"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"time"
+
+	"github.com/slayeransh/quotes-alogorithm/internal/benchmark"
+	"github.com/slayeransh/quotes-alogorithm/pkg/algorithm"
+	beamsearch "github.com/slayeransh/quotes-alogorithm/pkg/algorithm/beam"
+	"github.com/slayeransh/quotes-alogorithm/pkg/dataset"
+	"github.com/slayeransh/quotes-alogorithm/pkg/graph"
+)
+
+func main() {
+	var (
+		algo      = flag.String("algorithm", "", "Algorithm to benchmark (required, e.g. 'beam')")
+		numPools  = flag.Int("pools", 5000, "Number of pools to generate")
+		numTokens = flag.Int("tokens", 200, "Number of unique tokens")
+		beamWidth = flag.Int("beam-width", 5, "Beam width (for beam search)")
+		maxHops   = flag.Int("max-hops", 4, "Maximum number of hops")
+		queries   = flag.Int("queries", 100, "Number of random routing queries")
+		amount    = flag.Float64("amount", 1000.0, "Input amount per query")
+		seed      = flag.Int64("seed", 42, "Random seed for reproducibility")
+		maxCPUs   = flag.Int("max-cpus", 0, "Max CPU threads (GOMAXPROCS). 0 = use all available")
+		maxMemory = flag.Int64("max-memory", 0, "Max memory in MB (soft limit via GC). 0 = unlimited")
+		debugMode = flag.Bool("debug", false, "Enable detailed per-query debug logging")
+	)
+	flag.Parse()
+
+	if *algo == "" {
+		fmt.Fprintln(os.Stderr, "Error: --algorithm is required")
+		fmt.Fprintln(os.Stderr, "Available algorithms:", algorithmList())
+		flag.Usage()
+		os.Exit(1)
+	}
+
+	// Apply resource constraints.
+	if *maxCPUs > 0 {
+		prev := runtime.GOMAXPROCS(*maxCPUs)
+		fmt.Fprintf(os.Stderr, "GOMAXPROCS: %d -> %d\n", prev, *maxCPUs)
+	}
+	if *maxMemory > 0 {
+		limit := *maxMemory * 1024 * 1024
+		debug.SetMemoryLimit(limit)
+		fmt.Fprintf(os.Stderr, "Memory limit: %d MB\n", *maxMemory)
+	}
+
+	// Build run config.
+	cfg := benchmark.RunConfig{
+		Algorithm: *algo,
+		Pools:     *numPools,
+		Tokens:    *numTokens,
+		BeamWidth: *beamWidth,
+		MaxHops:   *maxHops,
+		Queries:   *queries,
+		Amount:    *amount,
+		Seed:      *seed,
+		MaxCPUs:   *maxCPUs,
+		MaxMemory: *maxMemory,
+		Debug:     *debugMode,
+	}
+
+	// Set up debug logger to capture output into a buffer.
+	var debugBuf bytes.Buffer
+	var debugLogger *log.Logger
+	if *debugMode {
+		debugLogger = log.New(&debugBuf, "", 0)
+	}
+
+	// Create output directory: benchmark/<algorithm>/
+	outDir := filepath.Join("benchmark", *algo)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating output directory: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Generate dataset.
+	fmt.Fprintf(os.Stderr, "Generating %d pools across %d tokens (seed=%d)...\n", *numPools, *numTokens, *seed)
+	pools := dataset.Generate(dataset.Config{
+		NumTokens: *numTokens,
+		NumPools:  *numPools,
+		Seed:      *seed,
+	})
+	g := graph.BuildGraph(pools)
+	fmt.Fprintf(os.Stderr, "Graph: %d tokens, %d pools\n", g.NumTokens(), g.NumPools())
+
+	// Generate queries.
+	rng := rand.New(rand.NewSource(*seed + 1))
+	queryList := benchmark.GenerateQueries(g, *queries, *amount, rng)
+	fmt.Fprintf(os.Stderr, "Running %d queries for %s...\n\n", len(queryList), *algo)
+
+	// Get router.
+	router, err := getRouter(*algo, *beamWidth, *maxHops, debugLogger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Run benchmark.
+	startTime := time.Now()
+	stats := benchmark.Run(router, g, queryList)
+	totalDuration := time.Since(startTime)
+	allStats := []*benchmark.Stats{stats}
+
+	// Print summary to stdout.
+	benchmark.PrintTable(os.Stdout, allStats)
+
+	// Write config.json
+	writeFile(outDir, "config.json", func(w *os.File) {
+		benchmark.WriteConfigJSON(w, cfg)
+	})
+
+	// Write graph.md
+	writeFile(outDir, "graph.md", func(w *os.File) {
+		benchmark.WriteGraphMD(w, g, pools)
+	})
+
+	// Write result.md
+	writeFile(outDir, "result.md", func(w *os.File) {
+		benchmark.WriteResultMD(w, allStats, cfg, totalDuration)
+	})
+
+	// Write debug.md (only if --debug)
+	if *debugMode {
+		writeFile(outDir, "debug.md", func(w *os.File) {
+			benchmark.WriteDebugMD(w, debugBuf.String(), cfg)
+		})
+	}
+
+	fmt.Fprintf(os.Stderr, "\nResults written to %s/\n", outDir)
+}
+
+func writeFile(dir, name string, fn func(w *os.File)) {
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating %s: %v\n", path, err)
+		return
+	}
+	defer f.Close()
+	fn(f)
+}
+
+func getRouter(name string, beamWidth, maxHops int, logger *log.Logger) (algorithm.Router, error) {
+	if name == "beam" {
+		return beamsearch.New(beamsearch.Config{
+			BeamWidth: beamWidth,
+			MaxHops:   maxHops,
+			Logger:    logger,
+		}), nil
+	}
+	return algorithm.Get(name)
+}
+
+func algorithmList() string {
+	names := algorithm.List()
+	if len(names) == 0 {
+		return "beam"
+	}
+	result := ""
+	for i, n := range names {
+		if i > 0 {
+			result += ", "
+		}
+		result += n
+	}
+	return result
+}
