@@ -1,7 +1,6 @@
 package beam
 
 import (
-	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/slayeransh/quotes-alogorithm/pkg/algorithm"
 	"github.com/slayeransh/quotes-alogorithm/pkg/graph"
+	"github.com/slayeransh/quotes-alogorithm/pkg/pool"
 	"github.com/slayeransh/quotes-alogorithm/pkg/route"
 )
 
@@ -16,6 +16,7 @@ import (
 type Config struct {
 	BeamWidth int         // number of top paths to keep at each level
 	MaxHops   int         // maximum number of hops in a route
+	TopN      int         // number of top routes to return (0 = use BeamWidth)
 	Logger    *log.Logger // optional debug logger; nil disables debug output
 }
 
@@ -24,7 +25,14 @@ func DefaultConfig() Config {
 	return Config{
 		BeamWidth: 5,
 		MaxHops:   4,
+		TopN:      5,
 	}
+}
+
+// neighbor is a pre-computed expansion option for a token.
+type neighbor struct {
+	pool     *pool.Pool
+	outToken string
 }
 
 // BeamSearch implements the beam search routing algorithm.
@@ -32,6 +40,13 @@ type BeamSearch struct {
 	config Config
 	debug  bool
 	log    *log.Logger
+
+	// Pre-computed neighbor table: token -> expansion options.
+	// Built once in Prepare(), reused across all queries.
+	neighbors map[string][]neighbor
+	// Token-to-index mapping for bitset-based visited tracking.
+	tokenIndex map[string]int
+	numTokens  int
 }
 
 // New creates a new BeamSearch router with the given config.
@@ -40,6 +55,31 @@ func New(cfg Config) *BeamSearch {
 		config: cfg,
 		debug:  cfg.Logger != nil,
 		log:    cfg.Logger,
+	}
+}
+
+// Prepare pre-computes the neighbor expansion table from the graph.
+// Called once before the benchmark query loop.
+func (bs *BeamSearch) Prepare(g *graph.Graph) {
+	bs.neighbors = make(map[string][]neighbor, len(g.Tokens))
+	bs.tokenIndex = make(map[string]int, len(g.Tokens))
+
+	for i, t := range g.Tokens {
+		bs.tokenIndex[t] = i
+	}
+	bs.numTokens = len(g.Tokens)
+
+	for _, token := range g.Tokens {
+		pools := g.PoolsForToken(token)
+		nbrs := make([]neighbor, 0, len(pools))
+		for _, p := range pools {
+			out, err := p.OtherToken(token)
+			if err != nil {
+				continue
+			}
+			nbrs = append(nbrs, neighbor{pool: p, outToken: out})
+		}
+		bs.neighbors[token] = nbrs
 	}
 }
 
@@ -59,33 +99,47 @@ type beam struct {
 	currentToken string
 	amountOut    float64
 	steps        []route.Step
-	visited      map[string]bool
+	visited      []bool // bitset indexed by tokenIndex
 }
 
 // FindBestRoute finds the best route from tokenIn to tokenOut using beam search.
-//
-// Algorithm:
-//  1. Initialize with a single beam at the source token
-//  2. At each hop, expand all beams by finding pools for the current token
-//  3. Calculate amount out for each expansion, skip cycles
-//  4. Collect completed routes (reached destination)
-//  5. Keep only top-k candidates by amount out for next iteration
-//  6. Return the best completed route
 func (bs *BeamSearch) FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, amountIn float64) (*route.Route, error) {
+	routes := bs.FindTopRoutes(g, tokenIn, tokenOut, amountIn)
+	if len(routes) == 0 {
+		return nil, fmt.Errorf("no route found from %s to %s", tokenIn, tokenOut)
+	}
+	return routes[0], nil
+}
+
+// FindTopRoutes finds up to TopN best routes from tokenIn to tokenOut using beam search.
+func (bs *BeamSearch) FindTopRoutes(g *graph.Graph, tokenIn, tokenOut string, amountIn float64) []*route.Route {
 	if tokenIn == tokenOut {
-		return nil, errors.New("source and destination tokens are the same")
+		return nil
 	}
 
-	bs.logf("=== Query: %s -> %s, amount=%.2f, beam_width=%d, max_hops=%d ===",
-		tokenIn, tokenOut, amountIn, bs.config.BeamWidth, bs.config.MaxHops)
+	// Lazy init if Prepare wasn't called.
+	if bs.neighbors == nil {
+		bs.Prepare(g)
+	}
+
+	topN := bs.config.TopN
+	if topN <= 0 {
+		topN = bs.config.BeamWidth
+	}
+
+	bs.logf("=== Query: %s -> %s, amount=%.2f, beam_width=%d, max_hops=%d, top_n=%d ===",
+		tokenIn, tokenOut, amountIn, bs.config.BeamWidth, bs.config.MaxHops, topN)
 
 	// Initialize with a single beam at the source token.
+	initVisited := make([]bool, bs.numTokens)
+	initVisited[bs.tokenIndex[tokenIn]] = true
+
 	beams := []beam{
 		{
 			currentToken: tokenIn,
 			amountOut:    amountIn,
 			steps:        nil,
-			visited:      map[string]bool{tokenIn: true},
+			visited:      initVisited,
 		},
 	}
 
@@ -100,23 +154,20 @@ func (bs *BeamSearch) FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, am
 		bs.logf("  Hop %d: expanding %d beam(s)", hop+1, len(beams))
 
 		for _, b := range beams {
-			pools := g.PoolsForToken(b.currentToken)
-			bs.logf("    Beam at %s (amount=%.2f): %d pool(s) available",
-				b.currentToken, b.amountOut, len(pools))
+			nbrs := bs.neighbors[b.currentToken]
+			bs.logf("    Beam at %s (amount=%.2f): %d neighbor(s) available",
+				b.currentToken, b.amountOut, len(nbrs))
 
-			for _, p := range pools {
-				outToken, err := p.OtherToken(b.currentToken)
-				if err != nil {
-					continue
-				}
+			for _, n := range nbrs {
+				outIdx := bs.tokenIndex[n.outToken]
 
-				// Cycle prevention: skip tokens already in this path.
-				if b.visited[outToken] {
+				// Cycle prevention via bitset.
+				if b.visited[outIdx] {
 					skippedCycles++
 					continue
 				}
 
-				out, _, err := p.AmountOut(b.currentToken, b.amountOut)
+				out, _, err := n.pool.AmountOut(b.currentToken, b.amountOut)
 				if err != nil || out <= 0 {
 					continue
 				}
@@ -124,25 +175,18 @@ func (bs *BeamSearch) FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, am
 				expanded++
 
 				step := route.Step{
-					Pool:      p,
+					Pool:      n.pool,
 					TokenIn:   b.currentToken,
-					TokenOut:  outToken,
+					TokenOut:  n.outToken,
 					AmountIn:  b.amountOut,
 					AmountOut: out,
 				}
 
-				// Copy steps and visited for the new beam.
 				newSteps := make([]route.Step, len(b.steps)+1)
 				copy(newSteps, b.steps)
 				newSteps[len(b.steps)] = step
 
-				newVisited := make(map[string]bool, len(b.visited)+1)
-				for k, v := range b.visited {
-					newVisited[k] = v
-				}
-				newVisited[outToken] = true
-
-				if outToken == tokenOut {
+				if n.outToken == tokenOut {
 					completedThisHop++
 					completedRoutes = append(completedRoutes, &route.Route{
 						Steps:     newSteps,
@@ -150,10 +194,15 @@ func (bs *BeamSearch) FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, am
 						AmountOut: out,
 					})
 					bs.logf("      -> FOUND route via %s (%s), amount_out=%.2f",
-						p.ID, p.Type, out)
+						n.pool.ID, n.pool.Type, out)
 				} else {
+					// Copy visited bitset for the new beam.
+					newVisited := make([]bool, bs.numTokens)
+					copy(newVisited, b.visited)
+					newVisited[outIdx] = true
+
 					candidates = append(candidates, beam{
-						currentToken: outToken,
+						currentToken: n.outToken,
 						amountOut:    out,
 						steps:        newSteps,
 						visited:      newVisited,
@@ -192,23 +241,21 @@ func (bs *BeamSearch) FindBestRoute(g *graph.Graph, tokenIn, tokenOut string, am
 		}
 	}
 
-	if len(completedRoutes) == 0 {
-		bs.logf("  Result: NO ROUTE FOUND")
-		return nil, fmt.Errorf("no route found from %s to %s", tokenIn, tokenOut)
+	// Sort completed routes by output descending and keep top N.
+	sort.Slice(completedRoutes, func(i, j int) bool {
+		return completedRoutes[i].AmountOut > completedRoutes[j].AmountOut
+	})
+	if len(completedRoutes) > topN {
+		completedRoutes = completedRoutes[:topN]
 	}
 
-	// Return the best completed route.
-	best := completedRoutes[0]
-	for _, r := range completedRoutes[1:] {
-		if r.AmountOut > best.AmountOut {
-			best = r
-		}
+	bs.logf("  Result: %d route(s) returned", len(completedRoutes))
+	for i, r := range completedRoutes {
+		bs.logf("  [%d] %d hops, amount_out=%.2f, path=%s",
+			i+1, r.Hops(), r.AmountOut, routePath(r))
 	}
 
-	bs.logf("  Result: best route (%d total found), %d hops, amount_out=%.2f, path=%s",
-		len(completedRoutes), best.Hops(), best.AmountOut, routePath(best))
-
-	return best, nil
+	return completedRoutes
 }
 
 func beamPath(startToken string, b beam) string {
