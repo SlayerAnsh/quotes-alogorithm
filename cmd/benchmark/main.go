@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"strings"
 
 	"github.com/slayeransh/quotes-alogorithm/internal/benchmark"
@@ -25,8 +27,21 @@ func main() {
 		amount    = flag.Float64("amount", 1000.0, "Input amount per query")
 		seed      = flag.Int64("seed", 42, "Random seed for reproducibility")
 		output    = flag.String("output", "table", "Output format: table or json")
+		maxCPUs   = flag.Int("max-cpus", 0, "Max CPU threads (GOMAXPROCS). 0 = use all available")
+		maxMemory = flag.Int64("max-memory", 0, "Max memory in MB (soft limit via GC). 0 = unlimited")
 	)
 	flag.Parse()
+
+	// Apply resource constraints.
+	if *maxCPUs > 0 {
+		prev := runtime.GOMAXPROCS(*maxCPUs)
+		fmt.Fprintf(os.Stderr, "GOMAXPROCS: %d -> %d\n", prev, *maxCPUs)
+	}
+	if *maxMemory > 0 {
+		limit := *maxMemory * 1024 * 1024
+		debug.SetMemoryLimit(limit)
+		fmt.Fprintf(os.Stderr, "Memory limit: %d MB\n", *maxMemory)
+	}
 
 	// Generate dataset.
 	fmt.Fprintf(os.Stderr, "Generating %d pools across %d tokens (seed=%d)...\n", *numPools, *numTokens, *seed)

@@ -10,8 +10,8 @@ import (
 // PrintTable prints benchmark stats as an aligned table.
 func PrintTable(w io.Writer, stats []*Stats) {
 	// Header
-	headers := []string{"Algorithm", "Queries", "Found", "Avg Time", "P50", "P99", "Avg Hops", "Avg Output"}
-	widths := []int{15, 9, 7, 12, 12, 12, 10, 14}
+	headers := []string{"Algorithm", "Queries", "Found", "Avg Time", "P50", "P99", "Avg Hops", "Avg Output", "Peak Mem", "Alloc", "GCs"}
+	widths := []int{15, 9, 7, 12, 12, 12, 10, 14, 10, 10, 5}
 
 	// Print header
 	for i, h := range headers {
@@ -38,7 +38,10 @@ func PrintTable(w io.Writer, stats []*Stats) {
 		fmt.Fprintf(w, "%-*s | ", widths[4], formatDuration(s.P50Duration))
 		fmt.Fprintf(w, "%-*s | ", widths[5], formatDuration(s.P99Duration))
 		fmt.Fprintf(w, "%-*s | ", widths[6], fmt.Sprintf("%.1f", s.AvgHops))
-		fmt.Fprintf(w, "%-*s", widths[7], fmt.Sprintf("%.2f", s.AvgAmountOut))
+		fmt.Fprintf(w, "%-*s | ", widths[7], fmt.Sprintf("%.2f", s.AvgAmountOut))
+		fmt.Fprintf(w, "%-*s | ", widths[8], fmt.Sprintf("%.1fMB", s.PeakMemoryMB))
+		fmt.Fprintf(w, "%-*s | ", widths[9], fmt.Sprintf("%.1fMB", s.TotalAllocMB))
+		fmt.Fprintf(w, "%-*d", widths[10], s.NumGC)
 		fmt.Fprintln(w)
 	}
 }
@@ -54,6 +57,9 @@ func PrintJSON(w io.Writer, stats []*Stats) error {
 		P99TimeUs    float64 `json:"p99_time_us"`
 		AvgHops      float64 `json:"avg_hops"`
 		AvgAmountOut float64 `json:"avg_amount_out"`
+		PeakMemoryMB float64 `json:"peak_memory_mb"`
+		TotalAllocMB float64 `json:"total_alloc_mb"`
+		NumGC        uint32  `json:"num_gc"`
 	}
 
 	out := make([]jsonStats, len(stats))
@@ -67,6 +73,9 @@ func PrintJSON(w io.Writer, stats []*Stats) error {
 			P99TimeUs:    float64(s.P99Duration.Microseconds()),
 			AvgHops:      s.AvgHops,
 			AvgAmountOut: s.AvgAmountOut,
+			PeakMemoryMB: s.PeakMemoryMB,
+			TotalAllocMB: s.TotalAllocMB,
+			NumGC:        s.NumGC,
 		}
 	}
 

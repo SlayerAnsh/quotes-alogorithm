@@ -2,6 +2,7 @@ package benchmark
 
 import (
 	"math/rand"
+	"runtime"
 	"sort"
 	"time"
 
@@ -34,6 +35,9 @@ type Stats struct {
 	P99Duration   time.Duration
 	AvgHops       float64
 	AvgAmountOut  float64
+	PeakMemoryMB  float64
+	TotalAllocMB  float64
+	NumGC         uint32
 }
 
 // GenerateQueries creates random routing queries from the graph's token set.
@@ -57,6 +61,11 @@ func GenerateQueries(g *graph.Graph, numQueries int, amount float64, rng *rand.R
 
 // Run executes all queries against a router and returns aggregated stats.
 func Run(router algorithm.Router, g *graph.Graph, queries []Query) *Stats {
+	// Force GC and capture baseline memory stats.
+	runtime.GC()
+	var memBefore runtime.MemStats
+	runtime.ReadMemStats(&memBefore)
+
 	results := make([]QueryResult, len(queries))
 
 	for i, q := range queries {
@@ -71,7 +80,14 @@ func Run(router algorithm.Router, g *graph.Graph, queries []Query) *Stats {
 		}
 	}
 
-	return computeStats(router.Name(), results)
+	var memAfter runtime.MemStats
+	runtime.ReadMemStats(&memAfter)
+
+	stats := computeStats(router.Name(), results)
+	stats.PeakMemoryMB = float64(memAfter.Sys) / (1024 * 1024)
+	stats.TotalAllocMB = float64(memAfter.TotalAlloc-memBefore.TotalAlloc) / (1024 * 1024)
+	stats.NumGC = memAfter.NumGC - memBefore.NumGC
+	return stats
 }
 
 func computeStats(name string, results []QueryResult) *Stats {
