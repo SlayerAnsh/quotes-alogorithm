@@ -34,7 +34,7 @@ func WriteConfigJSON(w io.Writer, cfg RunConfig) error {
 	return enc.Encode(cfg)
 }
 
-// WriteGraphMD writes a markdown summary of the pool graph topology.
+// WriteGraphMD writes a Mermaid graph of the full pool topology with liquidity on edges.
 func WriteGraphMD(w io.Writer, g *graph.Graph, pools []*pool.Pool) {
 	fmt.Fprintln(w, "# Graph Summary")
 	fmt.Fprintln(w)
@@ -51,17 +51,44 @@ func WriteGraphMD(w io.Writer, g *graph.Graph, pools []*pool.Pool) {
 			cpCount++
 		}
 	}
-	fmt.Fprintln(w, "## Pool Types")
-	fmt.Fprintln(w)
-	fmt.Fprintf(w, "| Type | Count | Pct |\n")
-	fmt.Fprintf(w, "|------|-------|-----|\n")
 	total := len(pools)
+	fmt.Fprintln(w, "| Type | Count | Pct |")
+	fmt.Fprintln(w, "|------|-------|-----|")
 	fmt.Fprintf(w, "| Constant Product | %d | %.1f%% |\n", cpCount, pct(cpCount, total))
 	fmt.Fprintf(w, "| Stable Swap | %d | %.1f%% |\n", ssCount, pct(ssCount, total))
 	fmt.Fprintln(w)
 
-	// Token connectivity (top 20 most connected).
-	fmt.Fprintln(w, "## Token Connectivity (Top 20)")
+	// Mermaid graph.
+	fmt.Fprintln(w, "## Topology")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "```mermaid")
+	fmt.Fprintln(w, "graph LR")
+
+	// Sort tokens for stable output.
+	sortedTokens := make([]string, len(g.Tokens))
+	copy(sortedTokens, g.Tokens)
+	sort.Strings(sortedTokens)
+
+	for _, t := range sortedTokens {
+		fmt.Fprintf(w, "    %s(%s)\n", t, t)
+	}
+	fmt.Fprintln(w)
+
+	for _, p := range pools {
+		label := formatLiquidity(p.Reserve1, p.Reserve2, p.Type)
+		if p.Type == pool.StableSwap {
+			// Thick edge for stable pools.
+			fmt.Fprintf(w, "    %s === |%s| %s\n", p.Token1, label, p.Token2)
+		} else {
+			fmt.Fprintf(w, "    %s --- |%s| %s\n", p.Token1, label, p.Token2)
+		}
+	}
+
+	fmt.Fprintln(w, "```")
+	fmt.Fprintln(w)
+
+	// Connectivity table.
+	fmt.Fprintln(w, "## Token Connectivity")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "| Token | Pools | Avg Reserve |")
 	fmt.Fprintln(w, "|-------|-------|-------------|")
@@ -72,7 +99,7 @@ func WriteGraphMD(w io.Writer, g *graph.Graph, pools []*pool.Pool) {
 		avgReserve float64
 	}
 	var infos []tokenInfo
-	for _, token := range g.Tokens {
+	for _, token := range sortedTokens {
 		tokenPools := g.PoolsForToken(token)
 		var totalReserve float64
 		for _, p := range tokenPools {
@@ -91,43 +118,29 @@ func WriteGraphMD(w io.Writer, g *graph.Graph, pools []*pool.Pool) {
 	sort.Slice(infos, func(i, j int) bool {
 		return infos[i].poolCount > infos[j].poolCount
 	})
-	limit := 20
-	if len(infos) < limit {
-		limit = len(infos)
-	}
-	for _, ti := range infos[:limit] {
-		fmt.Fprintf(w, "| %s | %d | %.0f |\n", ti.token, ti.poolCount, ti.avgReserve)
-	}
-	fmt.Fprintln(w)
-
-	// Connectivity distribution.
-	fmt.Fprintln(w, "## Connectivity Distribution")
-	fmt.Fprintln(w)
-	buckets := map[string]int{
-		"1-5":  0,
-		"6-10": 0,
-		"11-20": 0,
-		"21-50": 0,
-		"51+":  0,
-	}
 	for _, ti := range infos {
-		switch {
-		case ti.poolCount <= 5:
-			buckets["1-5"]++
-		case ti.poolCount <= 10:
-			buckets["6-10"]++
-		case ti.poolCount <= 20:
-			buckets["11-20"]++
-		case ti.poolCount <= 50:
-			buckets["21-50"]++
-		default:
-			buckets["51+"]++
-		}
+		fmt.Fprintf(w, "| %s | %d | %s |\n", ti.token, ti.poolCount, formatAmount(ti.avgReserve))
 	}
-	fmt.Fprintln(w, "| Range | Tokens |")
-	fmt.Fprintln(w, "|-------|--------|")
-	for _, bucket := range []string{"1-5", "6-10", "11-20", "21-50", "51+"} {
-		fmt.Fprintf(w, "| %s pools | %d |\n", bucket, buckets[bucket])
+}
+
+// formatLiquidity formats edge label with reserves and pool type.
+func formatLiquidity(r1, r2 float64, pt pool.PoolType) string {
+	tag := "CP"
+	if pt == pool.StableSwap {
+		tag = "SS"
+	}
+	return fmt.Sprintf("%s: %s / %s", tag, formatAmount(r1), formatAmount(r2))
+}
+
+// formatAmount formats large numbers with K/M suffixes.
+func formatAmount(v float64) string {
+	switch {
+	case v >= 1_000_000:
+		return fmt.Sprintf("%.1fM", v/1_000_000)
+	case v >= 1_000:
+		return fmt.Sprintf("%.0fK", v/1_000)
+	default:
+		return fmt.Sprintf("%.0f", v)
 	}
 }
 
