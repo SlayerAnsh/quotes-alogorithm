@@ -178,6 +178,7 @@ func getRouter(name string, beamWidth, maxHops, topN int, logger *log.Logger) (a
 		return beamsearch.New(beamsearch.Config{
 			BeamWidth: beamWidth,
 			MaxHops:   maxHops,
+			TopN:      topN,
 			Logger:    logger,
 		}), nil
 	case "dfs":
