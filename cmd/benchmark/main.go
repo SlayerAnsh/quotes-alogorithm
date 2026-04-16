@@ -17,6 +17,7 @@ import (
 	"github.com/slayeransh/quotes-alogorithm/pkg/algorithm"
 	beamsearch "github.com/slayeransh/quotes-alogorithm/pkg/algorithm/beam"
 	dfssearch "github.com/slayeransh/quotes-alogorithm/pkg/algorithm/dfs"
+	smartdfssearch "github.com/slayeransh/quotes-alogorithm/pkg/algorithm/smartdfs"
 	"github.com/slayeransh/quotes-alogorithm/pkg/dataset"
 	"github.com/slayeransh/quotes-alogorithm/pkg/graph"
 )
@@ -183,6 +184,12 @@ func getRouter(name string, beamWidth, maxHops, topN int, logger *log.Logger) (a
 		}), nil
 	case "dfs":
 		return dfssearch.New(dfssearch.Config{
+			MaxDepth: maxHops,
+			TopN:     topN,
+			Logger:   logger,
+		}), nil
+	case "smartdfs":
+		return smartdfssearch.New(smartdfssearch.Config{
 			MaxDepth: maxHops,
 			TopN:     topN,
 			Logger:   logger,
